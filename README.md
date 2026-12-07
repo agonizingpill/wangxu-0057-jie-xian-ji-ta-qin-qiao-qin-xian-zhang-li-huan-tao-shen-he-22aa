@@ -21,6 +21,18 @@ docker compose down -v --remove-orphans
 
 偏最小二乘 PLS 用带内部缩放的三成分模型，输入弦长与弦套规格附件，输出张力和弦距。每类至少 20 次同桥台数据，所有输入须落在实际训练范围内。归架用最后一次现场测量，保留失败的先前测量。演示数值为仿真量测。状态在迁移 010/020、`orders.py`、`installation.py` 和 `clearance.py`。许可证见 LICENSE。
 
+## 盲测评分
+
+`bench_histories` 可在录入时同时填写 `instrument_code`（琴号）与 `kit_code`（弦批号），两号齐全的记录才参与盲测划分，缺任一号的旧记录始终留在拟合侧。同琴号或同弦批号的记录用并查集合并为一个连通分量，任何分量都不会被拆到拟合、盲测两边（迁移 040）。
+
+`POST /blind-scores?bridge=fixed|floating`（operator/admin）按桥型执行一次评分：
+
+1. 分量上做动态规划选盲测集，盲测量最贴近总量两成，并列时优先覆盖更多不同弦批号，再按分量编号确定性决胜；拟合侧不足 20 行、无可盲测记录或任一分量大到无法划分时返回 409，**不写入成绩**。
+2. 仅用拟合侧训练三成分 PLS，逐点预测盲测记录；任一点超出拟合侧特征范围或拟合语料秩不足即估不全，返回 409，**不写入成绩**。
+3. 成功后分别落库张力与弦距的平均绝对误差（`tension_mae`、`action_mae`）以及两侧记录编号、盲测弦批数，`GET /blind-scores` 可按桥型查询。
+
+迟到的更正走 `POST /bench-corrections?bridge=...`（admin），把原记录号与更正记录号登记为一对：该对在后续划分中强制同属一侧；若已有在榜成绩的拟合侧与盲测侧被这对更正连通，成绩立即撤下（`status=withdrawn`，两个 MAE 置空）。评分与更正在同一桥型的事务级咨询锁上串行，同时提交也不会挂出串批分数。
+
 ## 目录结构
 
 ```text
@@ -37,12 +49,15 @@ docker compose down -v --remove-orphans
 │   │   ├── routes.py        业务 API 的路由入口
 │   │   ├── bridge_book.py   登记练习琴及琴桥规格
 │   │   ├── pls_model.py     用偏最小二乘估计张力和弦距
+│   │   ├── blind.py         分组盲测划分、双输出 MAE 评分与更正撤分
+│   │   ├── blind_routes.py  盲测成绩与迟到更正的接口
 │   │   ├── orders.py        登记换弦工单和物理弦套预留
 │   │   ├── clearance.py     复核实际调音记录并确认归架
 │   │   ├── tasks.py         为 worker 注册本项目的异步任务
 │   │   └── seed.py          准备业务演示数据
 │   ├── migrations/          按编号执行的 PostgreSQL 迁移，覆盖琴桥库存、换弦工单和台架见证
-│   │   └── 001_core.sql     创建账号、审计事件和任务队列表
+│   │   ├── 001_core.sql     创建账号、审计事件和任务队列表
+│   │   └── 040_blind_validation.sql  台架琴号弦批号、盲测成绩与更正表
 │   └── scripts/             演示环境初始化命令
 │       └── seed_demo.py     初始化演示账号并导入业务样例
 ├── gateway/                 Nginx 网关配置
